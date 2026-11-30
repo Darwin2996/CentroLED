@@ -876,7 +876,67 @@ fn logitech_name(dev: &HidDev, idx: u8) -> Option<(String, u8)> {
     Some((String::from_utf8_lossy(&name).trim().to_string(), kind))
 }
 
-const VOLT_PCT: [(u16, u8); 8] = [(4100, 100), (3950, 80), (3850, 60), (3750, 40), (3650, 20), (3500, 10), (3300, 5), (3150, 0)];
+/// Tensión (mV, medida con el aparato en uso) → batería. Ajustada con descargas reales de unos
+/// cascos G733: se apagan hacia 3430 mV y con 3590 mV les quedan unas 4 h de unas 30.
+const VOLT_PCT: [(u16, u8); 13] = [
+    (4000, 100), (3850, 90), (3800, 80), (3760, 65), (3740, 50), (3720, 40), (3690, 30),
+    (3650, 22), (3600, 14), (3550, 9), (3510, 5), (3470, 2), (3430, 0),
+];
+/// Minutos que tarda en cargarse del todo (medido: ~0,47 % por minuto).
+const VOLT_FULL_MIN: u64 = 215;
+/// Al desenchufar, la tensión tarda unos minutos en bajar a su nivel real.
+const VOLT_SETTLE: u64 = 10 * 60;
+
+/// Seguimiento de un dispositivo que sólo informa de su tensión. Con el cable puesto la tensión
+/// sube ~250 mV de golpe, así que mientras carga el nivel se calcula por el tiempo de carga.
+#[derive(Clone, Copy, Default, Debug)]
+struct VoltTrack {
+    /// Último nivel leído sin cargar y cuándo.
+    rest: Option<(u64, u8)>,
+    /// Inicio de la carga y nivel con el que empezó.
+    charge: Option<(u64, u8)>,
+    /// Fin de la última carga y nivel estimado al desenchufar.
+    unplug: Option<(u64, u8)>,
+}
+
+impl VoltTrack {
+    fn update(&mut self, mv: u16, charging: bool, now: u64) -> u8 {
+        let volt = volt_to_pct(mv);
+        let est = |c: (u64, u8)| (c.1 as u64 + now.saturating_sub(c.0) * 100 / (VOLT_FULL_MIN * 60)).min(100) as u8;
+        if charging {
+            let start = *self.charge.get_or_insert_with(|| match self.rest {
+                Some((t, pct)) if now.saturating_sub(t) < 30 * 60 => (now, pct),
+                // Sin lectura reciente sin cable: restar el salto típico de la carga.
+                _ => (now, volt_to_pct(mv.saturating_sub(250))),
+            });
+            self.unplug = None;
+            // Nunca por encima de lo que diga la tensión (al final de la carga ya coincide).
+            return est(start).min(volt).max(start.1).min(99);
+        }
+        if let Some(start) = self.charge.take() {
+            self.unplug = Some((now, est(start).min(volt).min(100)));
+        }
+        let pct = match self.unplug {
+            Some((t, cap)) if now.saturating_sub(t) < VOLT_SETTLE => volt.min(cap),
+            _ => volt,
+        };
+        self.rest = Some((now, pct));
+        pct
+    }
+}
+
+fn volt_track(path: &[u16], idx: u8, mv: u16, charging: bool) -> u8 {
+    static TRACK: std::sync::Mutex<Vec<(Vec<u16>, u8, VoltTrack)>> = std::sync::Mutex::new(Vec::new());
+    let mut list = TRACK.lock().unwrap();
+    let i = match list.iter().position(|e| e.0 == path && e.1 == idx) {
+        Some(i) => i,
+        None => {
+            list.push((path.to_vec(), idx, VoltTrack::default()));
+            list.len() - 1
+        }
+    };
+    list[i].2.update(mv, charging, crate::history::now())
+}
 
 fn volt_to_pct(mv: u16) -> u8 {
     if mv >= VOLT_PCT[0].0 {
@@ -891,7 +951,7 @@ fn volt_to_pct(mv: u16) -> u8 {
     0
 }
 
-fn logitech_battery(dev: &HidDev, idx: u8) -> Option<Battery> {
+fn logitech_battery(dev: &HidDev, idx: u8, path: &[u16]) -> Option<Battery> {
     if let Some(f) = feature_index(dev, idx, 0x1004) {
         let r = hidpp(dev, idx, f, 1, &[])?;
         return Some(Battery { pct: r[0].min(100), charging: matches!(r[2], 1 | 2), approx: false });
@@ -906,7 +966,8 @@ fn logitech_battery(dev: &HidDev, idx: u8) -> Option<Battery> {
         if mv == 0 {
             return None;
         }
-        return Some(Battery { pct: volt_to_pct(mv), charging: r[2] == 0x03, approx: false });
+        let charging = r[2] == 0x03;
+        return Some(Battery { pct: volt_track(path, idx, mv, charging), charging, approx: false });
     }
     None
 }
@@ -938,7 +999,7 @@ fn logitech_probe(i: &HidInfo) -> Vec<Device> {
                 _ => "Otro",
             }
         };
-        let battery = logitech_battery(&dev, idx);
+        let battery = logitech_battery(&dev, idx, &i.path);
         let mut led = None;
         let mut driver = Driver::None;
         if let Some(f) = feature_index(&dev, idx, 0x8070) {
@@ -1310,6 +1371,24 @@ fn bluetooth_batteries() -> Vec<Device> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn voltage_battery_survives_the_charger() {
+        // Se apaga hacia 3430 mV: ahí debe marcar 0 %, no 8 %.
+        assert_eq!(volt_to_pct(3430), 0);
+        assert!(volt_to_pct(3590) > 10 && volt_to_pct(3590) < 16);
+        let mut t = VoltTrack::default();
+        assert_eq!(t.update(3440, false, 0), 0);
+        // Al enchufar la tensión salta a ~3720 mV (antes marcaba 33 %): debe seguir cerca de 0.
+        assert!(t.update(3720, true, 60) <= 1);
+        // 17 min de carga ≈ 8 %.
+        let p = t.update(3850, true, 60 + 17 * 60);
+        assert!((6..=10).contains(&p), "{p}");
+        // Al desenchufar la tensión tarda en bajar: no puede subir por encima de lo cargado.
+        assert!(t.update(3800, false, 60 + 18 * 60) <= p + 1);
+        // Pasado el rato, manda la tensión.
+        assert_eq!(t.update(3600, false, 60 + 40 * 60), volt_to_pct(3600));
+    }
 
     #[test]
     fn per_led_colors_follow_keys() {
