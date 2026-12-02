@@ -95,6 +95,8 @@ pub enum Driver {
     /// `keymap`: tecla del dibujo que ilumina cada LED (None si no es una tecla conocida).
     OpenRgb { index: u32, leds: u16, modes: Vec<crate::openrgb::OrgbMode>, keymap: Vec<Option<u8>> },
     LampArray { path: Vec<u16> },
+    /// Placa base Gigabyte (RGB Fusion 2 USB).
+    Fusion2 { path: Vec<u16>, pid: u16 },
     None,
 }
 
@@ -224,6 +226,8 @@ pub fn scan() -> Vec<Device> {
     out.extend(crate::nintendo::scan(&all, &mut handled));
     // Estándares: Dynamic Lighting (LampArray), Razer y batería HID genérica
     out.extend(crate::generic::scan(&all, &mut handled));
+    // Placas base Gigabyte (luces de la placa y de los ventiladores conectados a ella)
+    out.extend(crate::gigabyte::scan(&all, &mut handled));
 
     // Mandos Xbox (XInput) y dispositivos Bluetooth. Si un mando Xbox también publica su
     // batería por Bluetooth (valor exacto), se usa esa y no se muestra dos veces.
@@ -245,6 +249,8 @@ pub fn scan() -> Vec<Device> {
     if orgb.iter().any(|o| o.kind == "Placa base") {
         // La placa base ya la controla OpenRGB: no mostrar también la entrada informativa.
         handled.extend(all.iter().filter(|i| i.vid == 0x1462).map(|i| (i.vid, i.pid)));
+        // Si OpenRGB ya maneja la placa, no controlarla también desde aquí.
+        out.retain(|d| !matches!(d.driver, Driver::Fusion2 { .. }));
     }
     for o in orgb {
         let l = o.name.to_lowercase();
@@ -447,6 +453,7 @@ pub fn apply(dev: &Device, s: &LedSetting, extra: Option<&Extra>) -> Result<(), 
         },
         Driver::OpenRgb { index, leds, modes, keymap } => openrgb_apply(*index, *leds, modes, keymap, s, kb_keys(extra)),
         Driver::LampArray { path } => crate::generic::lamparray_apply(path, s, kb_keys(extra)),
+        Driver::Fusion2 { path, pid } => crate::gigabyte::apply(path, *pid, s),
         Driver::None => Err("Este dispositivo no tiene luces controlables".into()),
     }
 }

@@ -7,6 +7,7 @@ mod diag;
 mod history;
 mod state;
 mod generic;
+mod gigabyte;
 mod headsets;
 mod nintendo;
 mod openrgb;

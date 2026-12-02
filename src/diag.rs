@@ -60,6 +60,7 @@ fn driver_name(d: &Device) -> &'static str {
         Switch { .. } => "Nintendo Switch",
         OpenRgb { .. } => "OpenRGB",
         LampArray { .. } => "HID LampArray",
+        Fusion2 { .. } => "Gigabyte RGB Fusion 2",
         None => "sólo batería / informativo",
     }
 }
