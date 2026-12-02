@@ -61,6 +61,8 @@ CentroLED.exe --verify <archivo> <nombre> SHA256SUMS.txt SHA256SUMS.txt.sig sali
 
 Para controlar las luces de casi cualquier teclado RGB, de componentes del PC (placa base, RAM, gráfica…) y de cientos de periféricos más, instala [OpenRGB](https://openrgb.org), abre la pestaña **SDK Server** y pulsa **Start Server** (puedes activar que arranque minimizado con el servidor). Centro LED se conecta a él en `localhost:6742` y muestra sus dispositivos en la lista.
 
+Los conectores ARGB de la placa (JRAINBOW, D_LED…) que OpenRGB deja con 0 LEDs no reciben ningún color; Centro LED les asigna 60 LEDs al conectarse para que los ventiladores y tiras enchufados ahí funcionen. Si el hub de los ventiladores tiene botón propio, debe estar conectado a ese conector de la placa y en modo sincronizado (SYNC / M/B).
+
 ## Límites del teclado
 
 El firmware del Diablo sólo ejecuta un efecto a la vez en las teclas (y otro en el borde) y sus efectos multicolor usan una lista de colores fija: no admite ciclos con colores elegidos ni segundo color. Cada cambio se graba en la memoria del teclado (~1 s), así que no se puede animar desde el PC.

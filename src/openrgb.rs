@@ -10,6 +10,7 @@ const PORT: u16 = 6742;
 const REQUEST_CONTROLLER_COUNT: u32 = 0;
 const REQUEST_CONTROLLER_DATA: u32 = 1;
 const SET_CLIENT_NAME: u32 = 50;
+const RESIZE_ZONE: u32 = 1000;
 const UPDATE_LEDS: u32 = 1050;
 const SET_CUSTOM_MODE: u32 = 1100;
 const UPDATE_MODE: u32 = 1101;
@@ -59,7 +60,12 @@ pub struct OrgbDevice {
     pub leds: u16,
     pub modes: Vec<OrgbMode>,
     pub led_names: Vec<String>,
+    /// Zonas de tamaño ajustable sin LEDs (p. ej. conectores ARGB de la placa sin configurar): índice y máximo.
+    pub empty_zones: Vec<(u32, u32)>,
 }
+
+/// LEDs que se dan a un conector ARGB sin configurar: suficientes para varios ventiladores o una tira.
+const ARGB_DEFAULT_LEDS: u32 = 60;
 
 fn connect() -> Option<TcpStream> {
     let addr = SocketAddr::from(([127, 0, 0, 1], PORT));
@@ -172,9 +178,14 @@ fn parse(index: u32, d: &[u8]) -> Option<OrgbDevice> {
         modes.push(OrgbMode { name, value, flags, speed_min, speed_max, colors_min, colors_max, direction, color_mode, n_colors });
     }
     let zones = c.u16()?;
-    for _ in 0..zones {
+    let mut empty_zones = Vec::new();
+    for z in 0..zones {
         c.string()?;
-        c.skip(4 * 4)?; // tipo, leds mín/máx/cantidad
+        let (ztype, min, max, count) = (c.u32()?, c.u32()?, c.u32()?, c.u32()?);
+        // Zona lineal ajustable que OpenRGB deja a 0: así no le llega ningún color.
+        if ztype == 1 && min == 0 && max > 0 && count == 0 {
+            empty_zones.push((z as u32, max));
+        }
         let mlen = c.u16()? as usize;
         c.skip(mlen)?;
     }
@@ -186,7 +197,7 @@ fn parse(index: u32, d: &[u8]) -> Option<OrgbDevice> {
             break;
         }
     }
-    Some(OrgbDevice { index, name, kind, leds, modes, led_names })
+    Some(OrgbDevice { index, name, kind, leds, modes, led_names, empty_zones })
 }
 
 /// Lista los dispositivos de OpenRGB (vacío si el servidor no está en marcha).
@@ -204,12 +215,40 @@ pub fn scan() -> Vec<OrgbDevice> {
         if send(&mut s, i, REQUEST_CONTROLLER_DATA, &0u32.to_le_bytes()).is_none() {
             break;
         }
-        match recv(&mut s, REQUEST_CONTROLLER_DATA).and_then(|d| parse(i, &d)) {
+        let mut dev = recv(&mut s, REQUEST_CONTROLLER_DATA).and_then(|d| parse(i, &d));
+        // Conectores ARGB a 0 LEDs (los ventiladores no recibirían nada): darles tamaño una vez.
+        if let Some(d) = dev.as_ref().filter(|d| !d.empty_zones.is_empty() && first_resize(&d.name)) {
+            for &(z, max) in &d.empty_zones {
+                let mut data = Vec::with_capacity(8);
+                data.extend_from_slice(&(z as i32).to_le_bytes());
+                data.extend_from_slice(&(ARGB_DEFAULT_LEDS.min(max) as i32).to_le_bytes());
+                let _ = send(&mut s, i, RESIZE_ZONE, &data);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            if send(&mut s, i, REQUEST_CONTROLLER_DATA, &0u32.to_le_bytes()).is_some() {
+                if let Some(again) = recv(&mut s, REQUEST_CONTROLLER_DATA).and_then(|d| parse(i, &d)) {
+                    dev = Some(again);
+                }
+            }
+        }
+        match dev {
             Some(dev) if dev.leds > 0 => out.push(dev),
             _ => {}
         }
     }
     out
+}
+
+/// Sólo se ajusta el tamaño una vez por dispositivo en cada ejecución (si OpenRGB no lo acepta,
+/// no se insiste en cada búsqueda).
+fn first_resize(name: &str) -> bool {
+    static DONE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let mut d = DONE.lock().unwrap();
+    if d.iter().any(|n| n == name) {
+        return false;
+    }
+    d.push(name.to_string());
+    true
 }
 
 /// Pone todos los LEDs de un dispositivo en un color (modo "directo"/personalizado de OpenRGB).
