@@ -332,6 +332,7 @@ enum Act {
     Scan,
     Autostart,
     TrayBattery,
+    TrayDev(usize),
     Update,
     Home,
     Settings,
@@ -408,6 +409,8 @@ struct Config {
     square: bool,
     /// Estilo del icono de batería (BATTERY_STYLES).
     battery_style: u8,
+    /// Dispositivos cuya batería no se muestra en la barra de tareas.
+    tray_hidden: HashSet<String>,
 }
 
 /// Hilo que funde suavemente los colores del ciclo en un mando.
@@ -612,6 +615,8 @@ fn load_config() -> Config {
             cfg.off_backup.push((f[1].to_string(), state::DevState::from_text(f[2])));
         } else if f.len() == 2 && f[0] == "#noauto" {
             cfg.auto_exclude.insert(f[1].to_string());
+        } else if f.len() == 2 && f[0] == "#notray" {
+            cfg.tray_hidden.insert(f[1].to_string());
         } else if f.len() == 4 && f[0] == "#hk" {
             if let (Ok(mods), Ok(vk)) = (f[2].parse(), f[3].parse()) {
                 cfg.hotkeys.push(state::Hotkey { action: f[1].to_string(), mods, vk });
@@ -677,6 +682,9 @@ fn save_config(cfg: &Config) {
     }
     for k in &cfg.auto_exclude {
         text += &format!("#noauto\t{}\n", k);
+    }
+    for k in &cfg.tray_hidden {
+        text += &format!("#notray\t{}\n", k);
     }
     for h in &cfg.hotkeys {
         text += &format!("#hk\t{}\t{}\t{}\n", h.action, h.mods, h.vk);
@@ -1637,11 +1645,41 @@ fn paint_settings(p: &Painter, x: i32, w: i32) {
 
     // Columna izquierda
     let mut y = top;
-    card(p, x, y, half, 282, "BARRA DE TAREAS");
+    // Dispositivos con batería: se puede elegir cuáles salen en la barra.
+    let devs: Vec<usize> = (0..a.devices.len()).filter(|&i| a.devices[i].battery.is_some() || a.last_battery.contains_key(&a.devices[i].key)).collect();
+    let mut chips = Vec::new();
+    let (mut cx, mut cy) = (x + 20, 0);
+    for &i in &devs {
+        let tw = (p.measure(&a.devices[i].name, a.fonts.small) + 24).min(half - 40);
+        if cx + tw > x + half - 20 {
+            cx = x + 20;
+            cy += 34;
+        }
+        chips.push((i, cx, cy, tw));
+        cx += tw + 6;
+    }
+    let chips_h = if devs.is_empty() { 22 } else { cy + 28 };
+    let extra = 30 + chips_h + 30;
+    card(p, x, y, half, 282 + extra, "BARRA DE TAREAS");
     let yy = setting_row(p, x, y + 22, half, "Batería junto al reloj", "Un icono por dispositivo con su tipo y porcentaje.", !a.config.hide_tray_battery, Act::TrayBattery);
     let yy = setting_row(p, x, yy, half, "Batería en las otras pantallas", "Windows sólo los pone junto al reloj en la pantalla principal.", !a.config.hide_widget, Act::Widget);
     paint_battery_styles(p, x + 20, yy + 4, half - 40);
-    y += 322;
+    let base = y + 304 + 6;
+    p.text("QUÉ DISPOSITIVOS SALEN", &p.rect(x + 20, base, half - 40, 18), th().sub, a.fonts.small, DT_SINGLELINE);
+    let base = base + 24;
+    if devs.is_empty() {
+        p.text("Ningún dispositivo conectado tiene batería.", &p.rect(x + 20, base, half - 40, 22), th().sub, a.fonts.small, DT_SINGLELINE);
+    }
+    for (i, cx, cy, tw) in chips {
+        let d = &a.devices[i];
+        let on = !a.config.tray_hidden.contains(&d.key);
+        let r = p.rect(cx, base + cy, tw, 28);
+        p.fill(&r, if on { th().accent } else if is_hot(Act::TrayDev(i)) { mix(th().line, th().text, 0.12) } else { th().line }, 14);
+        p.text(&d.name, &RECT { left: r.left + s(10), right: r.right - s(10), ..r }, if on { th().on_accent } else { th().text }, a.fonts.small, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        hit(r, Act::TrayDev(i));
+    }
+    p.text("Los desmarcados no salen en la barra de tareas.", &p.rect(x + 20, base + chips_h + 4, half - 40, 20), th().sub, a.fonts.small, DT_SINGLELINE | DT_END_ELLIPSIS);
+    y += 322 + extra;
     card(p, x, y, half, 96, "AVISO DE BATERÍA BAJA");
     let mut cx = x + 20;
     for (label, v) in [("No", 0u8), ("10 %", 10), ("15 %", 15), ("20 %", 20), ("30 %", 30)] {
@@ -2766,6 +2804,17 @@ fn on_click(act: Act, x: i32) {
             update_battery_icons();
             redraw();
         }
+        Act::TrayDev(i) => {
+            if let Some(d) = a.devices.get(i) {
+                if !a.config.tray_hidden.remove(&d.key) {
+                    a.config.tray_hidden.insert(d.key.clone());
+                }
+                save_config(&a.config);
+                update_battery_icons();
+                update_widgets();
+                redraw();
+            }
+        }
     }
 }
 
@@ -3124,6 +3173,7 @@ fn battery_items() -> Vec<(String, (u8, bool, bool), &'static str)> {
     let a = app();
     a.devices
         .iter()
+        .filter(|d| !a.config.tray_hidden.contains(&d.key))
         .filter_map(|d| {
             let st = match d.battery {
                 Some(b) => (b.pct, b.charging, false),
@@ -3390,7 +3440,7 @@ fn update_battery_icons() {
     let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
     let mut wanted: Vec<(String, String, (u8, bool, bool), &'static str)> = Vec::new();
     if !a.config.hide_tray_battery {
-        for d in &a.devices {
+        for d in a.devices.iter().filter(|d| !a.config.tray_hidden.contains(&d.key)) {
             let state = match d.battery {
                 Some(b) => (b.pct, b.charging, false),
                 None => match a.last_battery.get(&d.key) {
