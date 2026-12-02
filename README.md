@@ -15,8 +15,8 @@ App nativa de Windows (Rust + Win32, ~750 KB) para controlar las luces y ver la 
 | Ratones VXE / ATK (receptor 2.4 GHz) | Sí, si el ratón está despierto (si duerme se muestra el último valor) | — |
 | Mandos Xbox (One, Series X\|S, Elite, 360 y compatibles) | Sí (exacta por Bluetooth, aproximada por adaptador/USB); también la de los cascos Xbox conectados al mando | — |
 | Mando Pro de Switch, Joy-Con y mando SNES | Sí (aproximada, por Bluetooth) | LEDs de jugador y luz del botón Home |
-| Cascos SteelSeries Arctis 1, 7, 7+, 9, Nova 5, Nova 7 y Nova Pro Wireless | Sí | — |
-| Cascos HyperX Cloud Alpha Wireless, Cloud Flight y Cloud II Wireless | Sí | — |
+| Cascos SteelSeries Arctis 1, 7, 7+, 9, Pro Wireless, GameBuds, Nova 3P/3X, Nova 5, Nova 7/7P, Nova Pro Wireless y Nova Pro Omni | Sí | — |
+| Cascos HyperX Cloud Alpha Wireless, Cloud Alpha 2 Wireless, Cloud Flight y Cloud II Wireless (también la versión Kingston) | Sí | — |
 | Cascos Corsair Void (y variantes) | Sí | — |
 | Cualquier dispositivo Bluetooth que informe batería a Windows (cascos, ratones, teclados, mandos, relojes…) | Sí | — |
 | Cualquier dispositivo con luces **Dynamic Lighting** de Windows 11 (estándar HID LampArray: Razer, Logitech, ASUS, Corsair, Microsoft…) | — | Color fijo, apagado o volver a los efectos del propio dispositivo; en los teclados, color tecla a tecla. Sin programas extra |

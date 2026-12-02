@@ -21,6 +21,12 @@ enum Proto {
     HyperxFlight,
     /// HyperX Cloud II Wireless (0x06 0xFF 0xBB)
     HyperxCloud2,
+    /// HyperX Cloud Alpha 2 Wireless (0x52 0x01 conexión, 0x50 0x02 batería)
+    HyperxAlpha2,
+    /// SteelSeries Arctis Nova Pro Omni (0x01 0xB0)
+    SsOmni,
+    /// SteelSeries Arctis Pro Wireless (0x41 0xAA estado, 0x40 0xAA nivel 0..4)
+    SsProWireless,
 }
 
 #[derive(Clone, Copy)]
@@ -29,6 +35,7 @@ enum SsKind {
     Nova5,         // Nova 5: [1]=2 desconectado, [3]=% , [4]=1 cargando
     Nova7Discrete, // Nova 7 antiguos: [3]=0 desconectado, 1/2 cargando, [2]=nivel 0..4
     Nova7Percent,  // Nova 7 nuevos: igual pero [2] ya es porcentaje
+    Buds,          // GameBuds: [3]/[4] estado de cada auricular (3 = fuera del estuche), [5]/[6] %
 }
 
 struct Spec {
@@ -40,13 +47,17 @@ struct Spec {
 }
 
 const SPECS: &[Spec] = &[
-    Spec { name: "SteelSeries Arctis 1 / 7X", vid: 0x1038, pids: &[0x12b3, 0x12b6, 0x12d7], iface: Some(3), proto: Proto::SsDirect(&[0x06, 0x12], 3, Some((2, 0x01, 0xFF)), 0, 100) },
-    Spec { name: "SteelSeries Arctis 7 / Pro", vid: 0x1038, pids: &[0x1260, 0x12ad, 0x1252], iface: Some(5), proto: Proto::SsDirect(&[0x06, 0x18], 2, None, 0, 100) },
-    Spec { name: "SteelSeries Arctis 9", vid: 0x1038, pids: &[0x12c2], iface: Some(0), proto: Proto::SsDirect(&[0x00, 0x20], 3, Some((4, 0xFE, 0x01)), 0x64, 0x9A) },
+    Spec { name: "SteelSeries Arctis 1 / 7X", vid: 0x1038, pids: &[0x12b3, 0x12b6, 0x12d5, 0x12d7], iface: Some(3), proto: Proto::SsDirect(&[0x06, 0x12], 3, Some((2, 0x01, 0xFF)), 0, 100) },
+    Spec { name: "SteelSeries Arctis 7 / Pro", vid: 0x1038, pids: &[0x1260, 0x12ad, 0x1252, 0x1280], iface: Some(5), proto: Proto::SsDirect(&[0x06, 0x18], 2, None, 0, 100) },
+    Spec { name: "SteelSeries Arctis 9", vid: 0x1038, pids: &[0x12c2, 0x12c4], iface: Some(0), proto: Proto::SsDirect(&[0x00, 0x20], 3, Some((4, 0xFE, 0x01)), 0x64, 0x9A) },
     Spec { name: "SteelSeries Arctis 7+", vid: 0x1038, pids: &[0x220e, 0x2212, 0x2216, 0x2236], iface: Some(3), proto: Proto::SsStatus(SsKind::Plus) },
     Spec { name: "SteelSeries Arctis Nova 5", vid: 0x1038, pids: &[0x2232, 0x2253], iface: Some(3), proto: Proto::SsStatus(SsKind::Nova5) },
+    Spec { name: "SteelSeries Arctis Nova 3P / 3X Wireless", vid: 0x1038, pids: &[0x2269, 0x226d], iface: Some(3), proto: Proto::SsStatus(SsKind::Nova5) },
+    Spec { name: "SteelSeries Arctis GameBuds", vid: 0x1038, pids: &[0x230a], iface: Some(3), proto: Proto::SsStatus(SsKind::Buds) },
+    Spec { name: "SteelSeries Arctis Nova Pro Omni", vid: 0x1038, pids: &[0x2290], iface: Some(3), proto: Proto::SsOmni },
+    Spec { name: "SteelSeries Arctis Pro Wireless", vid: 0x1038, pids: &[0x1290], iface: Some(0), proto: Proto::SsProWireless },
     Spec { name: "SteelSeries Arctis Nova 7", vid: 0x1038, pids: &[0x2202, 0x2206, 0x220a, 0x223a, 0x227a, 0x22a4], iface: Some(3), proto: Proto::SsStatus(SsKind::Nova7Discrete) },
-    Spec { name: "SteelSeries Arctis Nova 7", vid: 0x1038, pids: &[0x22a1, 0x227e, 0x2258, 0x229e, 0x22ad, 0x22a9, 0x22a5], iface: Some(3), proto: Proto::SsStatus(SsKind::Nova7Percent) },
+    Spec { name: "SteelSeries Arctis Nova 7", vid: 0x1038, pids: &[0x22a1, 0x227e, 0x2258, 0x229e, 0x22ad, 0x22a9, 0x22a5, 0x22a7, 0x2298], iface: Some(3), proto: Proto::SsStatus(SsKind::Nova7Percent) },
     Spec { name: "SteelSeries Arctis Nova Pro Wireless", vid: 0x1038, pids: &[0x12e0, 0x12e5], iface: Some(4), proto: Proto::SsNovaPro },
     Spec {
         name: "Corsair Void",
@@ -58,6 +69,8 @@ const SPECS: &[Spec] = &[
     Spec { name: "HyperX Cloud Alpha Wireless", vid: 0x03f0, pids: &[0x098d], iface: None, proto: Proto::HyperxAlpha },
     Spec { name: "HyperX Cloud Flight", vid: 0x0951, pids: &[0x16c4, 0x1723], iface: None, proto: Proto::HyperxFlight },
     Spec { name: "HyperX Cloud II Wireless", vid: 0x03f0, pids: &[0x0696, 0x018b], iface: Some(0), proto: Proto::HyperxCloud2 },
+    Spec { name: "HyperX Cloud II Wireless", vid: 0x0951, pids: &[0x1718], iface: None, proto: Proto::HyperxCloud2 },
+    Spec { name: "HyperX Cloud Alpha 2 Wireless", vid: 0x03f0, pids: &[0x08be], iface: Some(2), proto: Proto::HyperxAlpha2 },
 ];
 
 enum Query {
@@ -121,6 +134,15 @@ fn query(dev: &HidDev, info: &HidInfo, proto: &Proto) -> Query {
                     }
                     bat(r[3].min(100), r[4] == 0x01, false)
                 }
+                SsKind::Buds => {
+                    let left = (r[3] == 0x03).then_some(r[5]);
+                    let right = (r.get(4) == Some(&0x03)).then(|| r.get(6).copied()).flatten();
+                    match (left, right) {
+                        (Some(a), Some(b)) => bat(a.min(b).min(100), false, false),
+                        (Some(a), None) | (None, Some(a)) => bat(a.min(100), false, false),
+                        (None, None) => Query::Offline,
+                    }
+                }
                 SsKind::Nova7Discrete | SsKind::Nova7Percent => {
                     if r[3] == 0x00 {
                         return Query::Offline;
@@ -132,6 +154,35 @@ fn query(dev: &HidDev, info: &HidInfo, proto: &Proto) -> Query {
                     }
                 }
             }
+        }
+        Proto::SsOmni => {
+            let Some(r) = transact(dev, info, &[0x01, 0xb0], |d| d.len() >= 16 && d[0] == 0x01 && d[1] == 0xb0) else { return Query::Fail };
+            if r[15] == 0x01 {
+                return Query::Offline;
+            }
+            if r[6] > 100 {
+                return Query::Fail;
+            }
+            bat(r[6], r[15] == 0x02, false)
+        }
+        Proto::SsProWireless => {
+            let Some(st) = transact(dev, info, &[0x41, 0xaa], |d| !d.is_empty()) else { return Query::Fail };
+            if st[0] == 0x02 {
+                return Query::Offline;
+            }
+            let Some(r) = transact(dev, info, &[0x40, 0xaa], |d| !d.is_empty()) else { return Query::Fail };
+            bat(map(r[0] as i32, 0, 4), false, true)
+        }
+        Proto::HyperxAlpha2 => {
+            let Some(c) = transact(dev, info, &[0x52, 0x01], |d| d.len() > 2 && d[0] == 0x53 && d[1] == 0x01) else { return Query::Fail };
+            if c[2] == 0x00 {
+                return Query::Offline;
+            }
+            let Some(r) = transact(dev, info, &[0x50, 0x02], |d| d.len() > 3 && d[0] == 0x51 && d[1] == 0x02) else { return Query::Fail };
+            if r[2] > 100 {
+                return Query::Fail;
+            }
+            bat(r[2], r[3] == 0x01, false)
         }
         Proto::SsNovaPro => {
             let Some(r) = transact(dev, info, &[0x06, 0xb0], |d| d.len() >= 16) else { return Query::Fail };

@@ -270,6 +270,11 @@ pub fn scan() -> Vec<Device> {
         if name.starts_with("Dispositivo USB") {
             continue; // dispositivos virtuales sin nombre (p. ej. los de G HUB)
         }
+        // Dispositivos virtuales de programas (vJoy, pantallas táctiles virtuales…): no son periféricos.
+        let low = name.to_lowercase();
+        if low.contains("virtual") || low.contains("vjoy") {
+            continue;
+        }
         out.push(Device {
             key: format!("usb-{:04x}-{:04x}", i.vid, i.pid),
             name,
