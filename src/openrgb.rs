@@ -9,6 +9,7 @@ use std::time::Duration;
 const PORT: u16 = 6742;
 const REQUEST_CONTROLLER_COUNT: u32 = 0;
 const REQUEST_CONTROLLER_DATA: u32 = 1;
+const REQUEST_PROTOCOL_VERSION: u32 = 40;
 const SET_CLIENT_NAME: u32 = 50;
 const RESIZE_ZONE: u32 = 1000;
 const UPDATE_LEDS: u32 = 1050;
@@ -17,6 +18,7 @@ const UPDATE_MODE: u32 = 1101;
 
 // Banderas y modos de color de un modo de OpenRGB.
 const HAS_SPEED: u32 = 1 << 0;
+const HAS_BRIGHTNESS: u32 = 1 << 4;
 const HAS_PER_LED_COLOR: u32 = 1 << 5;
 const HAS_MODE_SPECIFIC_COLOR: u32 = 1 << 6;
 const HAS_RANDOM_COLOR: u32 = 1 << 7;
@@ -32,6 +34,8 @@ pub struct OrgbMode {
     pub flags: u32,
     speed_min: u32,
     speed_max: u32,
+    brightness_min: u32,
+    brightness_max: u32,
     colors_min: u32,
     colors_max: u32,
     direction: u32,
@@ -67,12 +71,31 @@ pub struct OrgbDevice {
 /// LEDs que se dan a un conector ARGB sin configurar: suficientes para varios ventiladores o una tira.
 const ARGB_DEFAULT_LEDS: u32 = 60;
 
-fn connect() -> Option<TcpStream> {
+/// Versión del protocolo que usamos como máximo. OpenRGB moderno ignora los cambios de modo
+/// enviados con el protocolo 0, así que se negocia; la 3 añade el brillo y no cambia las zonas.
+const OUR_VERSION: u32 = 3;
+
+/// Conecta y negocia la versión del protocolo (0 si el servidor es antiguo y no contesta).
+fn connect() -> Option<(TcpStream, u32)> {
     let addr = SocketAddr::from(([127, 0, 0, 1], PORT));
-    let s = TcpStream::connect_timeout(&addr, Duration::from_millis(150)).ok()?;
-    s.set_read_timeout(Some(Duration::from_millis(1500))).ok()?;
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(150)).ok()?;
     s.set_write_timeout(Some(Duration::from_millis(1500))).ok()?;
-    Some(s)
+    s.set_read_timeout(Some(Duration::from_millis(400))).ok()?;
+    send(&mut s, 0, REQUEST_PROTOCOL_VERSION, &OUR_VERSION.to_le_bytes())?;
+    let ver = recv(&mut s, REQUEST_PROTOCOL_VERSION)
+        .and_then(|d| Some(u32::from_le_bytes(d.get(..4)?.try_into().ok()?)))
+        .map(|v| v.min(OUR_VERSION));
+    let ver = match ver {
+        Some(v) => v,
+        // Servidor antiguo: no contesta. Se reconecta para no dejar nada a medias.
+        None => {
+            s = TcpStream::connect_timeout(&addr, Duration::from_millis(150)).ok()?;
+            s.set_write_timeout(Some(Duration::from_millis(1500))).ok()?;
+            0
+        }
+    };
+    s.set_read_timeout(Some(Duration::from_millis(1500))).ok()?;
+    Some((s, ver))
 }
 
 fn send(s: &mut TcpStream, dev: u32, id: u32, data: &[u8]) -> Option<()> {
@@ -155,13 +178,14 @@ fn kind_name(t: u32) -> &'static str {
 }
 
 /// Datos del controlador en el formato del protocolo 0 (el más simple y compatible).
-fn parse(index: u32, d: &[u8]) -> Option<OrgbDevice> {
+fn parse(index: u32, d: &[u8], ver: u32) -> Option<OrgbDevice> {
     let mut c = Cur { d, p: 0 };
     c.u32()?; // tamaño
     let kind = kind_name(c.u32()?);
     let name = c.string()?;
-    for _ in 0..4 {
-        c.string()?; // descripción, versión, serie, ubicación
+    // fabricante (desde la versión 1), descripción, versión, serie, ubicación
+    for _ in 0..if ver >= 1 { 5 } else { 4 } {
+        c.string()?;
     }
     let n_modes = c.u16()?;
     c.u32()?; // modo activo
@@ -170,12 +194,17 @@ fn parse(index: u32, d: &[u8]) -> Option<OrgbDevice> {
         let name = c.string()?;
         let value = c.u32()? as i32;
         let flags = c.u32()?;
-        let (speed_min, speed_max, colors_min, colors_max) = (c.u32()?, c.u32()?, c.u32()?, c.u32()?);
+        let (speed_min, speed_max) = (c.u32()?, c.u32()?);
+        let (brightness_min, brightness_max) = if ver >= 3 { (c.u32()?, c.u32()?) } else { (0, 0) };
+        let (colors_min, colors_max) = (c.u32()?, c.u32()?);
         c.u32()?; // velocidad actual
+        if ver >= 3 {
+            c.u32()?; // brillo actual
+        }
         let (direction, color_mode) = (c.u32()?, c.u32()?);
         let n_colors = c.u16()?;
         c.skip(n_colors as usize * 4)?;
-        modes.push(OrgbMode { name, value, flags, speed_min, speed_max, colors_min, colors_max, direction, color_mode, n_colors });
+        modes.push(OrgbMode { name, value, flags, speed_min, speed_max, brightness_min, brightness_max, colors_min, colors_max, direction, color_mode, n_colors });
     }
     let zones = c.u16()?;
     let mut empty_zones = Vec::new();
@@ -202,7 +231,7 @@ fn parse(index: u32, d: &[u8]) -> Option<OrgbDevice> {
 
 /// Lista los dispositivos de OpenRGB (vacío si el servidor no está en marcha).
 pub fn scan() -> Vec<OrgbDevice> {
-    let Some(mut s) = connect() else { return Vec::new() };
+    let Some((mut s, ver)) = connect() else { return Vec::new() };
     let mut out = Vec::new();
     let _ = send(&mut s, 0, SET_CLIENT_NAME, b"Centro LED\0");
     if send(&mut s, 0, REQUEST_CONTROLLER_COUNT, &[]).is_none() {
@@ -212,10 +241,10 @@ pub fn scan() -> Vec<OrgbDevice> {
         return out;
     };
     for i in 0..count.min(64) {
-        if send(&mut s, i, REQUEST_CONTROLLER_DATA, &0u32.to_le_bytes()).is_none() {
+        if send(&mut s, i, REQUEST_CONTROLLER_DATA, &ver.to_le_bytes()).is_none() {
             break;
         }
-        let mut dev = recv(&mut s, REQUEST_CONTROLLER_DATA).and_then(|d| parse(i, &d));
+        let mut dev = recv(&mut s, REQUEST_CONTROLLER_DATA).and_then(|d| parse(i, &d, ver));
         // Conectores ARGB a 0 LEDs (los ventiladores no recibirían nada): darles tamaño una vez.
         if let Some(d) = dev.as_ref().filter(|d| !d.empty_zones.is_empty() && first_resize(&d.name)) {
             for &(z, max) in &d.empty_zones {
@@ -225,8 +254,8 @@ pub fn scan() -> Vec<OrgbDevice> {
                 let _ = send(&mut s, i, RESIZE_ZONE, &data);
             }
             std::thread::sleep(Duration::from_millis(100));
-            if send(&mut s, i, REQUEST_CONTROLLER_DATA, &0u32.to_le_bytes()).is_some() {
-                if let Some(again) = recv(&mut s, REQUEST_CONTROLLER_DATA).and_then(|d| parse(i, &d)) {
+            if send(&mut s, i, REQUEST_CONTROLLER_DATA, &ver.to_le_bytes()).is_some() {
+                if let Some(again) = recv(&mut s, REQUEST_CONTROLLER_DATA).and_then(|d| parse(i, &d, ver)) {
                     dev = Some(again);
                 }
             }
@@ -258,7 +287,7 @@ pub fn set_color(index: u32, leds: u16, rgb: (u8, u8, u8)) -> Result<(), String>
 
 /// Da a cada LED su propio color en el modo directo (no se graba en la memoria del dispositivo).
 pub fn set_leds(index: u32, colors: &[[u8; 3]]) -> Result<(), String> {
-    let mut s = connect().ok_or("OpenRGB no está abierto (activa su servidor SDK)")?;
+    let (mut s, _) = connect().ok_or("OpenRGB no está abierto (activa su servidor SDK)")?;
     send(&mut s, index, SET_CUSTOM_MODE, &[]).ok_or("OpenRGB no respondió")?;
     send(&mut s, index, UPDATE_LEDS, &leds_packet(colors)).ok_or("OpenRGB no respondió")?;
     Ok(())
@@ -278,8 +307,8 @@ fn leds_packet(colors: &[[u8; 3]]) -> Vec<u8> {
 /// Activa un efecto de hardware con el color y la velocidad elegidos (`speed` 0..100).
 /// Sólo lo activa: no pide a OpenRGB que lo grabe en la memoria del dispositivo.
 pub fn set_mode(index: u32, mode_idx: usize, m: &OrgbMode, leds: u16, rgb: (u8, u8, u8), speed: u8, random: bool) -> Result<(), String> {
-    let (d, color_mode) = mode_packet(mode_idx, m, rgb, speed, random);
-    let mut s = connect().ok_or("OpenRGB no está abierto (activa su servidor SDK)")?;
+    let (mut s, ver) = connect().ok_or("OpenRGB no está abierto (activa su servidor SDK)")?;
+    let (d, color_mode) = mode_packet(mode_idx, m, rgb, speed, random, ver);
     send(&mut s, index, UPDATE_MODE, &d).ok_or("OpenRGB no respondió")?;
     if color_mode == COLOR_PER_LED {
         send(&mut s, index, UPDATE_LEDS, &leds_packet(&vec![[rgb.0, rgb.1, rgb.2]; leds as usize])).ok_or("OpenRGB no respondió")?;
@@ -288,7 +317,7 @@ pub fn set_mode(index: u32, mode_idx: usize, m: &OrgbMode, leds: u16, rgb: (u8, 
 }
 
 /// Descripción del modo (protocolo 0) para UPDATE_MODE, y el modo de color elegido.
-fn mode_packet(mode_idx: usize, m: &OrgbMode, rgb: (u8, u8, u8), speed: u8, random: bool) -> (Vec<u8>, u32) {
+fn mode_packet(mode_idx: usize, m: &OrgbMode, rgb: (u8, u8, u8), speed: u8, random: bool, ver: u32) -> (Vec<u8>, u32) {
     let color_mode = if random && m.flags & HAS_RANDOM_COLOR != 0 {
         COLOR_RANDOM
     } else if m.flags & HAS_MODE_SPECIFIC_COLOR != 0 {
@@ -316,7 +345,14 @@ fn mode_packet(mode_idx: usize, m: &OrgbMode, rgb: (u8, u8, u8), speed: u8, rand
     d.extend_from_slice(&(name.len() as u16 + 1).to_le_bytes());
     d.extend_from_slice(name);
     d.push(0);
-    for v in [m.value as u32, m.flags, m.speed_min, m.speed_max, m.colors_min, m.colors_max, sp, m.direction, color_mode] {
+    // El color ya llega con el brillo aplicado: el brillo propio del modo, al máximo.
+    let bright = if m.flags & HAS_BRIGHTNESS != 0 { m.brightness_max } else { m.brightness_min };
+    let vals: Vec<u32> = if ver >= 3 {
+        vec![m.value as u32, m.flags, m.speed_min, m.speed_max, m.brightness_min, m.brightness_max, m.colors_min, m.colors_max, sp, bright, m.direction, color_mode]
+    } else {
+        vec![m.value as u32, m.flags, m.speed_min, m.speed_max, m.colors_min, m.colors_max, sp, m.direction, color_mode]
+    };
+    for v in vals {
         d.extend_from_slice(&v.to_le_bytes());
     }
     d.extend_from_slice(&(n_colors as u16).to_le_bytes());
@@ -335,8 +371,8 @@ mod tests {
     /// Lee el paquete como lo hace OpenRGB (RGBController::SetModeDescription, protocolo 0).
     #[test]
     fn mode_packet_matches_openrgb_layout() {
-        let m = OrgbMode { name: "Breathing".into(), value: 7, flags: HAS_SPEED | HAS_MODE_SPECIFIC_COLOR | HAS_RANDOM_COLOR, speed_min: 0, speed_max: 4, colors_min: 1, colors_max: 2, direction: 0, color_mode: COLOR_RANDOM, n_colors: 0 };
-        let (d, cm) = mode_packet(3, &m, (10, 20, 30), 50, false);
+        let m = OrgbMode { name: "Breathing".into(), value: 7, flags: HAS_SPEED | HAS_MODE_SPECIFIC_COLOR | HAS_RANDOM_COLOR, speed_min: 0, speed_max: 4, brightness_min: 0, brightness_max: 0, colors_min: 1, colors_max: 2, direction: 0, color_mode: COLOR_RANDOM, n_colors: 0 };
+        let (d, cm) = mode_packet(3, &m, (10, 20, 30), 50, false, 0);
         assert_eq!(cm, COLOR_SPECIFIC);
         let mut c = Cur { d: &d, p: 0 };
         assert_eq!(c.u32().unwrap() as usize, d.len());
@@ -347,12 +383,21 @@ mod tests {
         assert_eq!(c.u16().unwrap(), 1);
         assert_eq!(&d[c.p..], &[10, 20, 30, 0]);
         // Arcoíris pedido y admitido: modo de color aleatorio, sin colores
-        let (_, cm) = mode_packet(3, &m, (10, 20, 30), 100, true);
+        let (_, cm) = mode_packet(3, &m, (10, 20, 30), 100, true, 0);
         assert_eq!(cm, COLOR_RANDOM);
         // Velocidad con rango invertido (algunos dispositivos van de lento=alto a rápido=bajo)
         let inv = OrgbMode { speed_min: 200, speed_max: 0, ..m };
-        let (d, _) = mode_packet(0, &inv, (0, 0, 0), 25, false);
+        let (d, _) = mode_packet(0, &inv, (0, 0, 0), 25, false, 0);
         let sp = u32::from_le_bytes(d[4 + 4 + 2 + 10 + 24..4 + 4 + 2 + 10 + 28].try_into().unwrap());
         assert_eq!(sp, 150);
+        // Protocolo 3: brillo (mín, máx) tras la velocidad y brillo actual tras la velocidad actual
+        let b = OrgbMode { name: "Breathing".into(), value: 7, flags: HAS_SPEED | HAS_MODE_SPECIFIC_COLOR | HAS_RANDOM_COLOR | HAS_BRIGHTNESS, speed_min: 0, speed_max: 4, brightness_min: 0, brightness_max: 100, colors_min: 1, colors_max: 2, direction: 0, color_mode: COLOR_RANDOM, n_colors: 0 };
+        let (d, _) = mode_packet(2, &b, (1, 2, 3), 50, false, 3);
+        let mut c = Cur { d: &d, p: 0 };
+        assert_eq!(c.u32().unwrap() as usize, d.len());
+        assert_eq!(c.u32().unwrap(), 2);
+        assert_eq!(c.string().unwrap(), "Breathing");
+        let v: Vec<u32> = (0..12).map(|_| c.u32().unwrap()).collect();
+        assert_eq!(v, vec![7, b.flags, 0, 4, 0, 100, 1, 2, 2, 100, 0, COLOR_SPECIFIC]);
     }
 }

@@ -93,7 +93,8 @@ pub enum Driver {
     Logitech { path: Vec<u16>, idx: u8, led_feat: u8, zones: Vec<LogiZone> },
     Switch { path: Vec<u16>, out_len: u16, home: bool },
     /// `keymap`: tecla del dibujo que ilumina cada LED (None si no es una tecla conocida).
-    OpenRgb { index: u32, leds: u16, modes: Vec<crate::openrgb::OrgbMode>, keymap: Vec<Option<u8>> },
+    /// `board`: placa base (el color fijo va por su modo Static de hardware, que llega a todos sus conectores).
+    OpenRgb { index: u32, leds: u16, modes: Vec<crate::openrgb::OrgbMode>, keymap: Vec<Option<u8>>, board: bool },
     LampArray { path: Vec<u16> },
     /// Placa base Gigabyte (RGB Fusion 2 USB).
     Fusion2 { path: Vec<u16>, pid: u16 },
@@ -377,7 +378,7 @@ fn openrgb_device(o: crate::openrgb::OrgbDevice) -> Device {
         battery: None,
         battery_note: "—",
         led: Some(LedCaps { modes, speed, multicolor, volatile: true, zones: vec![], pad_extras: false, keymap: per_key }),
-        driver: Driver::OpenRgb { index: o.index, leds: o.leds, modes: o.modes, keymap },
+        driver: Driver::OpenRgb { index: o.index, leds: o.leds, board: o.kind == "Placa base", modes: o.modes, keymap },
     }
 }
 
@@ -395,7 +396,7 @@ pub fn per_led_colors(keymap: &[Option<u8>], keys: &[[u8; 3]; KB_LEDS], bright: 
     keymap.iter().map(|k| k.map(|i| keys[i as usize]).unwrap_or(common)).map(|c| [f(c[0]), f(c[1]), f(c[2])]).collect()
 }
 
-fn openrgb_apply(index: u32, leds: u16, modes: &[crate::openrgb::OrgbMode], keymap: &[Option<u8>], s: &LedSetting, keys: Option<&[[u8; 3]; KB_LEDS]>) -> Result<(), String> {
+fn openrgb_apply(index: u32, leds: u16, modes: &[crate::openrgb::OrgbMode], keymap: &[Option<u8>], board: bool, s: &LedSetting, keys: Option<&[[u8; 3]; KB_LEDS]>) -> Result<(), String> {
     use crate::openrgb;
     let find = |name: &str| modes.iter().position(|m| m.name.eq_ignore_ascii_case(name));
     let direct = modes.iter().any(|m| m.is_direct());
@@ -410,7 +411,9 @@ fn openrgb_apply(index: u32, leds: u16, modes: &[crate::openrgb::OrgbMode], keym
             openrgb::set_mode(index, i, om, leds, scaled(s), s.speed, s.multi)
         }
         // Estático y apagado: modo directo si existe; si no, el efecto "Static"/"Off" del propio dispositivo.
-        _ if direct => openrgb::set_color(index, leds, scaled(s)),
+        // En las placas base el modo directo no siempre llega a los conectores RGB de 12 V
+        // (ventiladores de la caja): ahí se usa su efecto Static.
+        _ if direct && !(board && find("static").is_some()) => openrgb::set_color(index, leds, scaled(s)),
         MODE_OFF if find("off").is_some() => {
             let i = find("off").unwrap();
             openrgb::set_mode(index, i, &modes[i], leds, (0, 0, 0), 0, false)
@@ -456,7 +459,7 @@ pub fn apply(dev: &Device, s: &LedSetting, extra: Option<&Extra>) -> Result<(), 
             Some(Extra::Pad(px)) => crate::nintendo::apply(path, *out_len, *home, px),
             _ => Ok(()),
         },
-        Driver::OpenRgb { index, leds, modes, keymap } => openrgb_apply(*index, *leds, modes, keymap, s, kb_keys(extra)),
+        Driver::OpenRgb { index, leds, modes, keymap, board } => openrgb_apply(*index, *leds, modes, keymap, *board, s, kb_keys(extra)),
         Driver::LampArray { path } => crate::generic::lamparray_apply(path, s, kb_keys(extra)),
         Driver::Fusion2 { path, pid } => crate::gigabyte::apply(path, *pid, s),
         Driver::None => Err("Este dispositivo no tiene luces controlables".into()),
